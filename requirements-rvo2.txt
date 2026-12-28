@@ -1,0 +1,2 @@
+# First install requirements.txt and CMake. See README.md for CMake 4.
+pyrvo2 @ git+https://github.com/sybrenstuvel/Python-RVO2.git@c2c46ba8d59556aa10faf03479293236efea154d
