@@ -1,0 +1,3 @@
+# Optional X2 simulation and PNG export. MP4 export also uses the ffmpeg executable.
+mujoco==4.0.1
+Pillow>=10
