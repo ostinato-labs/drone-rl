@@ -79,11 +79,13 @@ class ActiveEnv(gym.Env):
         current=True,
         lead=True,
         weights=RewardWeights(),
+        verify=False,
     ):
-        if planner not in ("theta", "astar8"):
-            raise ValueError("Choose theta or astar8")
+        if not callable(planner) and planner not in ("theta", "astar8", "dijkstra8"):
+            raise ValueError("Choose theta, astar8, dijkstra8 or a waypoint planner")
         self.semantics, self.active, self.budget = semantics, active, budget
         self.lead = lead
+        self.verify = verify
         self.planner, self.record, self.current, self.weights = planner, record, current, weights
         self.action_space = spaces.Discrete(s.COUNT)
         self.observation_space = spaces.Dict(
@@ -315,6 +317,10 @@ class ActiveEnv(gym.Env):
             (seconds[: s.PICK] + minimal <= left_s)
             & (energy[: s.PICK] + minimal * ph.hover_power(False) <= left_e)
         ).astype(np.int8)
+        if self.verify:
+            # Require an inspection attempt while one is still feasible.
+            # This is a mission constraint, identical with or without semantics.
+            mask[s.PICK : s.END] &= np.repeat(1 - mask[s.LOOK : s.PICK], 4)
         mask[s.END] = 1
         if self.done:
             mask[:-1] = 0
@@ -365,13 +371,31 @@ class ActiveEnv(gym.Env):
             return self._cut()
         return True
 
+    def _route_observations(self):
+        """Only visible field values and dead-reckoned positions, excluding the task item."""
+        if not self.semantics:
+            return None
+        ids = np.flatnonzero(self.seen & ~self.closed & (np.arange(s.N) != self.target))
+        if not len(ids):
+            return None
+        fields = np.stack(
+            [
+                encode(self.profiles[i].fields)
+                if self.near[i] or self.inspected[i]
+                else view_fields(self.profiles[i], False, None, None)
+                for i in ids
+            ]
+        )
+        return self._estimate()[2][ids], fields
+
     def _fly(self, goal, phase):
         goal = np.asarray(goal, float)
         if dist(self.pos, goal) < 1e-7:
             return True
         self.legs += 1
         try:
-            path = ph.route(tuple(self.pos), tuple(goal), self.planner)
+            observed = self._route_observations() if callable(self.planner) else None
+            path = ph.route(tuple(self.pos), tuple(goal), self.planner, observed=observed)
         except ValueError:
             self.event = "blocked"
             self.done = True

@@ -125,20 +125,39 @@ class LegResources:
 class Waypoints:
     """One planning episode. The mask rules out unsafe edges, never chooses a route."""
 
-    def __init__(self, start, goal, discs, points, profiles, semantics=True, bounds=None, resources=None):
+    def __init__(
+        self,
+        start,
+        goal,
+        discs,
+        points,
+        profiles,
+        semantics=True,
+        bounds=None,
+        resources=None,
+        *,
+        observed=None,
+        nodes=None,
+    ):
         self.resources = resources
         self.planned_s = 0.0
         self.goal = np.asarray(goal, float)
         self.pos = np.asarray(start, float)
         self.discs = np.asarray(discs, float)
-        self.centers, self.fields = context(points, profiles, start, goal)
+        if observed is None:
+            self.centers, self.fields = context(points, profiles, start, goal)
+        else:
+            self.centers, self.fields = observed
         self.semantics = semantics
         self.path = [tuple(start)]
-        delta = self.goal - self.pos
-        normal = np.array([-delta[1], delta[0]]) / np.linalg.norm(delta)
-        offsets = self.pos + OFFSETS[:, :1] * delta + OFFSETS[:, 1:] * normal
-        rings = self.discs[:, None, :2] + (self.discs[:, 2, None, None] + RADIUS + MARGIN + 1.0) * RING
-        self.nodes = np.vstack([self.goal, rings.reshape(-1, 2), offsets])
+        if nodes is not None:
+            self.nodes = np.vstack((self.goal, nodes))
+        else:
+            delta = self.goal - self.pos
+            normal = np.array([-delta[1], delta[0]]) / np.linalg.norm(delta)
+            offsets = self.pos + OFFSETS[:, :1] * delta + OFFSETS[:, 1:] * normal
+            rings = self.discs[:, None, :2] + (self.discs[:, 2, None, None] + RADIUS + MARGIN + 1.0) * RING
+            self.nodes = np.vstack([self.goal, rings.reshape(-1, 2), offsets])
         self.visited = np.zeros(len(self.nodes), bool)
         low, high = bounds if bounds is not None else (CELL / 2, CELL * (SIZE - 0.5))
         self.inside = ((self.nodes >= np.asarray(low) - 1e-8) & (self.nodes <= np.asarray(high) + 1e-8)).all(

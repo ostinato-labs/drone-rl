@@ -35,8 +35,9 @@ def _pool(h, mask):
 
 
 class Actor(nn.Module):
-    def __init__(self, *, action_prior=False):
+    def __init__(self, *, action_prior=False, grouped=False):
         super().__init__()
+        self.grouped = grouped
         self.encode = nn.Sequential(nn.Linear(s.FEATURES, WIDTH), nn.Tanh())
         self.context = nn.Linear(2 * WIDTH + s.STATE, WIDTH)
         self.score = nn.Sequential(nn.Linear(WIDTH, WIDTH), nn.Tanh(), nn.Linear(WIDTH, 1))
@@ -65,6 +66,13 @@ class Actor(nn.Module):
         local = self.encode(x)
         context = self.context(torch.cat((_pool(local, mask), global_state), -1))
         logits = (self.score(local + context.unsqueeze(-2)) + self.skip(x)).squeeze(-1)
+        if self.grouped:
+            # A pickup is one intent with a conditional distribution over legal sides.
+            # This keeps duplicating an identical direction from changing its prior mass.
+            count = mask[..., s.PICK : s.END].unflatten(-1, (s.N, 4)).sum(-1).clamp_min(1)
+            correction = torch.zeros_like(logits)
+            correction[..., s.PICK : s.END] = count.log().repeat_interleave(4, dim=-1)
+            logits = logits - correction
         return logits.masked_fill(~mask, -torch.inf).softmax(-1), state
 
 
@@ -79,8 +87,8 @@ class Critic(nn.Module):
         return self.value(torch.cat((_pool(self.encode(x), mask), global_state), dim=-1))
 
 
-def make_policy(action_space, lr=0.001, *, action_prior=False):
-    actor, critic = Actor(action_prior=action_prior), Critic()
+def make_policy(action_space, lr=0.001, *, action_prior=False, grouped=False):
+    actor, critic = Actor(action_prior=action_prior, grouped=grouped), Critic()
     optimizer = torch.optim.Adam([*actor.parameters(), *critic.parameters()], lr=lr)
     return PPOPolicy(
         actor,
@@ -103,10 +111,11 @@ def load(path):
     data = torch.load(path, map_location="cpu", weights_only=True)
     if data.get("model") != MODEL or data.get("variant") not in VARIANTS:
         raise ValueError("Expected an active mission PPO checkpoint")
-    actor = Actor()
+    actor = Actor(grouped=data.get("grouped", False))
     actor.load_state_dict(data["actor"])
     actor.variant = data["variant"]
-    if data.get("uniform_init") and data["update"] == 0:
+    actor.verify = data.get("verify", False)
+    if (data.get("uniform_init") or data.get("grouped")) and data["update"] == 0:
         actor.tie_rng = np.random.default_rng(data["seed"])
     return actor.eval()
 
@@ -115,5 +124,16 @@ def load(path):
 def act(actor, obs):
     probs = actor(obs)[0]
     if getattr(actor, "tie_rng", None) is not None:
+        if getattr(actor, "grouped", False):
+            return int(actor.tie_rng.choice(len(probs), p=probs.numpy()))
         return int(actor.tie_rng.choice(np.flatnonzero(probs.numpy() == probs.max().item())))
+    if getattr(actor, "grouped", False):
+        sides = probs[s.PICK : s.END].reshape(s.N, 4)
+        intent = int(torch.cat((probs[: s.PICK], sides.sum(-1), probs[s.END :])).argmax())
+        if intent == s.PICK + s.N:
+            return s.END
+        if intent >= s.PICK:
+            i = intent - s.PICK
+            return s.PICK + i * 4 + int(sides[i].argmax())
+        return intent
     return int(probs.argmax(-1).item())

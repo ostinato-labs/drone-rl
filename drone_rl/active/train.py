@@ -41,18 +41,23 @@ def train(args):
     np.random.seed(args.seed)
     semantics, active = VARIANTS[args.variant]
 
+    verify = getattr(args, "verify", False)
+
     def make_env():
-        return ActiveEnv(semantics=semantics, active=active, planner="theta", budget=PRIMARY)
+        return ActiveEnv(semantics=semantics, active=active, planner="theta", budget=PRIMARY, verify=verify)
 
     prior = getattr(args, "action_prior", False)
     uniform_init = getattr(args, "uniform_init", False)
     root = Path("runs/active")
-    family = "uniform" if uniform_init else "neutral"
+    grouped = getattr(args, "grouped", False)
+    family = "grouped" if grouped else ("uniform" if uniform_init else "neutral")
+    if verify:
+        family = "verified"
     out = args.out or (root if prior else root / family / str(args.seed)) / args.variant
     out.mkdir(parents=True, exist_ok=True)
     validation = make_env()
-    policy = make_policy(validation.action_space, args.lr, action_prior=prior)
-    if uniform_init:
+    policy = make_policy(validation.action_space, args.lr, action_prior=prior, grouped=grouped)
+    if uniform_init or grouped:
         policy.actor.uniform_start(args.seed)
     envs = DummyVectorEnv([make_env] * args.envs)
     try:
@@ -66,7 +71,7 @@ def train(args):
             for update in range(args.updates + 1):
                 loss = None
                 if update:
-                    if update == 1 and uniform_init:
+                    if update == 1 and (uniform_init or grouped):
                         policy.actor.tie_rng = None
                     policy.train()
                     collector.collect(n_step=args.steps)
@@ -93,6 +98,8 @@ def train(args):
                 state = dict(
                     model=MODEL,
                     action_prior=prior,
+                    grouped=grouped,
+                    verify=verify,
                     uniform_init=uniform_init,
                     variant=args.variant,
                     actor=policy.actor.state_dict(),
@@ -131,7 +138,13 @@ def main():
     p.add_argument("--lr", type=float, default=0.001)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", type=Path)
+    p.add_argument(
+        "--verify", action="store_true", help="Require a feasible inspection attempt before pickup"
+    )
     init = p.add_mutually_exclusive_group()
+    init.add_argument(
+        "--grouped", action="store_true", help="Train a pickup intent with conditional approach side"
+    )
     init.add_argument(
         "--uniform-init", action="store_true", help="Start all legal actions at equal probability"
     )
@@ -139,6 +152,8 @@ def main():
         "--action-prior", action="store_true", help="Reproduce the legacy hand-biased initialization"
     )
     args = p.parse_args()
+    if args.verify and (not args.grouped or not VARIANTS[args.variant][1]):
+        p.error("--verify requires --grouped and an active sensing variant")
     if (
         min(args.updates, args.envs) < 1
         or min(args.steps, args.batch) < 2

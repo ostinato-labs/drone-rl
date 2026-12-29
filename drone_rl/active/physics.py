@@ -108,15 +108,25 @@ def _path(a, b, planner):
     return tuple(GRID[p] for p in (cells if planner == "theta" else [a, *turns(cells)]))
 
 
-def route(start, goal, planner="theta"):
+def route(start, goal, planner="theta", *, observed=None):
     """Grid route with checked continuous endpoint connections and short final approaches."""
     a, b = _point(start), _point(goal)
-    if planner not in ("theta", "astar8"):
+    if not callable(planner) and planner not in ("theta", "astar8", "dijkstra8"):
         raise ValueError("Unknown planner")
     if not safe(a) or not safe(b):
         raise ValueError("Unsafe endpoint")
     if a == b:
         return [a]
+    if callable(planner):
+        path = planner(a, b, observed=observed)
+        if (
+            not path
+            or path[0] != a
+            or path[-1] != b
+            or not all(visible(x, y) for x, y in zip(path, path[1:]))
+        ):
+            raise ValueError("Invalid waypoint route")
+        return path
     if (planner == "theta" or dist(a, b) <= 3.0) and visible(a, b):
         return [a, b]
     path = list(_path(_connector(a), _connector(b), planner))
